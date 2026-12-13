@@ -237,6 +237,21 @@ a:hover { text-decoration: underline; }
 }
 .quick-picks-count { font-size: 12px; color: var(--text-muted); }
 .outlook-day.is-dimmed { opacity: 0.36; }
+.outlook-actions-group { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.taste-pill {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 2px 6px;
+  border-radius: 999px;
+  margin-left: 6px;
+  vertical-align: middle;
+}
+.taste-pill.stretch { background: #efe6ff; color: #5b21b6; }
+.taste-pill.core { background: #eef6f8; color: #0f4c5c; }
+.filter-chip.stretch-chip.active { background: #5b21b6; border-color: #5b21b6; color: #fff; }
 
 /* ============================================================
    Outlook Grid
@@ -795,8 +810,12 @@ a:hover { text-decoration: underline; }
         <button class="filter-chip" data-cat="talks_lectures">Talks</button>
         <button class="filter-chip" data-cat="festival_outdoor">Outdoor</button>
         <button class="filter-chip" id="filter-free-btn">Free only</button>
+        <button class="filter-chip stretch-chip" id="filter-stretch-btn" title="Discover high-signal rooms and disciplines outside your recent loop">Stretch Picks</button>
       </div>
-      <a id="ics-subscribe-link" class="ics-subscribe-link" href="/feed.ics" title="Subscribe in Apple Calendar or Google Calendar">Subscribe (.ics)</a>
+      <div class="outlook-actions-group">
+        <a id="digest-preview-link" class="ics-subscribe-link" href="/api/digest/preview" target="_blank" rel="noopener" title="Preview Monday morning email digest">Monday Digest</a>
+        <a id="ics-subscribe-link" class="ics-subscribe-link" href="/feed.ics" title="Subscribe in Apple Calendar or Google Calendar">Subscribe (.ics)</a>
+      </div>
     </div>
     <div id="quick-picks-panel" class="quick-picks-panel" style="display:none"></div>
     <div id="outlook-grid-section"></div>
@@ -878,7 +897,7 @@ const CAT_LABELS = {
 
 let outlookData = null;
 let outlookEvents = {}; // date -> event array, loaded on demand
-let outlookFilter = { window: 'all', category: '', freeOnly: false };
+let outlookFilter = { window: 'all', category: '', freeOnly: false, stretchOnly: false };
 let calendarInitialized = false;
 let calendarMonth = null; // Date object for current displayed month
 let selectedDayIdx = null;
@@ -1249,6 +1268,15 @@ function setupOutlookFilters() {
       applyOutlookFilters();
     });
   }
+
+  const stretchBtn = document.getElementById('filter-stretch-btn');
+  if (stretchBtn) {
+    stretchBtn.addEventListener('click', () => {
+      outlookFilter.stretchOnly = !outlookFilter.stretchOnly;
+      stretchBtn.classList.toggle('active', outlookFilter.stretchOnly);
+      applyOutlookFilters();
+    });
+  }
 }
 
 function dayMatchesWindow(day, todayStr) {
@@ -1265,7 +1293,7 @@ function dayMatchesWindow(day, todayStr) {
 function applyOutlookFilters() {
   if (!outlookData || !outlookData.days) return;
   const todayStr = new Date().toLocaleDateString('en-CA');
-  const active = outlookFilter.window !== 'all' || Boolean(outlookFilter.category) || outlookFilter.freeOnly;
+  const active = outlookFilter.window !== 'all' || Boolean(outlookFilter.category) || outlookFilter.freeOnly || outlookFilter.stretchOnly;
 
   document.querySelectorAll('.outlook-day').forEach(cell => {
     const idx = parseInt(cell.dataset.idx, 10);
@@ -1289,6 +1317,7 @@ function applyOutlookFilters() {
     pool.forEach(ev => {
       if (outlookFilter.category && ev.category !== outlookFilter.category) return;
       if (outlookFilter.freeOnly && !ev.is_free) return;
+      if (outlookFilter.stretchOnly && !ev.is_stretch) return;
       if (outlookFilter.window === 'tonight' && ev.start_at) {
         const hr = new Date(ev.start_at).getHours();
         if (hr < 16) return;
@@ -1303,6 +1332,7 @@ function applyOutlookFilters() {
   else titleParts.push('14-Day Filter');
   if (outlookFilter.category) titleParts.push(CAT_LABELS[outlookFilter.category] || outlookFilter.category);
   if (outlookFilter.freeOnly) titleParts.push('Free');
+  if (outlookFilter.stretchOnly) titleParts.push('Stretch Picks');
 
   if (!matched.length) {
     panel.innerHTML = `<div class="quick-picks-header"><h3>${escHtml(titleParts.join(' · '))}</h3><span class="quick-picks-count">0 matches</span></div><div style="font-size:13px;color:var(--text-muted)">No matching events loaded yet for this filter.</div>`;
@@ -1318,10 +1348,13 @@ function applyOutlookFilters() {
       ? dt.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) + ' ' + dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
       : date;
     const freeTag = ev.is_free ? ' · Free' : '';
+    const tasteBadge = ev.is_stretch
+      ? '<span class="taste-pill stretch">Stretch</span>'
+      : (ev.taste_tier === 'core_hit' ? '<span class="taste-pill core">Core Hit</span>' : '');
     return `<div class="day-event-row quick-pick-row" data-pick-idx="${idx}">
       <span class="ev-cat-strip" style="background:${color}"></span>
       <span class="ev-time" style="min-width:132px">${escHtml(when)}</span>
-      <span class="ev-title">${escHtml(ev.title || '')}</span>
+      <span class="ev-title">${escHtml(ev.title || '')}${tasteBadge}</span>
       <span class="ev-venue">${escHtml((ev.venue_name || ev.venue || '') + freeTag)}</span>
     </div>`;
   }).join('');

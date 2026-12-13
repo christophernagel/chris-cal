@@ -13,22 +13,28 @@ from __future__ import annotations
 import logging
 import os
 from datetime import date, datetime, timedelta
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-import asyncpg
-from anthropic import AsyncAnthropic
+if TYPE_CHECKING:
+    import asyncpg
+    from anthropic import AsyncAnthropic
 
 logger = logging.getLogger("chriscal.report_generator")
 
 LA_TZ = ZoneInfo("America/Los_Angeles")
 
-if not os.environ.get("ANTHROPIC_API_KEY"):
-    raise EnvironmentError(
-        "ANTHROPIC_API_KEY environment variable is not set. "
-        "The report generator requires a valid Anthropic API key."
-    )
-
 MODEL = "claude-sonnet-4-6"
+
+
+def _require_anthropic_client() -> AsyncAnthropic:
+    if not os.environ.get("ANTHROPIC_API_KEY"):
+        raise EnvironmentError(
+            "ANTHROPIC_API_KEY environment variable is not set. "
+            "The report generator requires a valid Anthropic API key."
+        )
+    from anthropic import AsyncAnthropic
+    return AsyncAnthropic()
 
 # ============================================================
 # System prompts
@@ -95,8 +101,9 @@ LOOKING AHEAD
 
 THIS WEEK — cover the most compelling events in the first 7 days across ALL categories. \
 Aim for mix: include at least one nightlife or music event (club night, DJ set, live music \
-at a club venue) if present alongside institutional programming. One sentence per event — \
-title, venue, date, time. Lead with the strongest regardless of category. Maximum 4 sentences.
+at a club venue) AND at least one [STRETCH] range-expansion pick if present alongside \
+institutional programming. One sentence per event — title, venue, date, time. Lead with \
+the strongest regardless of category. Maximum 4 sentences.
 
 LOOKING AHEAD — same format for days 8-14. If the data includes both institutional events \
 and nightlife events, include both. Maximum 4 sentences.
@@ -146,40 +153,28 @@ def _cap_per_source(events: list, max_per: int) -> list:
 
 
 def _format_events_summary(events: list[asyncpg.Record], max_lines: int = 25) -> str:
-    """Format events as flat text, one per line, starred for priority 3.
+    """Format taste-calibrated events as flat text, balancing core hits and stretch picks.
 
-    Enforces institutional diversity: institutional sources get 60% of slots,
-    nightlife/supplemental sources get at least 40%.
-
-    [★] Title | Venue | March 10, 7:30 PM | music_performance
+    [★] Title | Venue | March 10, 7:30 PM | music_performance | Proven Venue
+    [STRETCH] Title | Venue | March 12, 8:00 PM | film_screening | Stretch · New Venue
     """
     if not events:
         return "No upcoming events in the next 14 days."
 
-    # Bucket by tier: institutional vs nightlife/supplemental
-    institutional = [e for e in events if e.get("source_name") not in NIGHTLIFE_SOURCES]
-    nightlife = [e for e in events if e.get("source_name") in NIGHTLIFE_SOURCES]
+    from taste_profile import load_taste_profile, select_curated_slate
 
-    # Cap institutional at 60% of max_lines, nightlife gets at least 40%
-    inst_cap = int(max_lines * 0.60)
-    night_cap = max_lines - inst_cap
+    profile = load_taste_profile()
+    core_picks, stretch_picks = select_curated_slate(
+        list(events), profile=profile, limit=max_lines, max_per_venue=3
+    )
 
-    # Within each bucket: priority 3 first, then 2, cap per venue
-    inst_selected = _cap_per_source(
-        sorted(institutional, key=lambda e: (-e.get("auto_priority", 1), e["start_at"])),
-        max_per=3,
-    )[:inst_cap]
-
-    night_selected = _cap_per_source(
-        sorted(nightlife, key=lambda e: (-e.get("auto_priority", 1), e["start_at"])),
-        max_per=4,  # more per venue since there are fewer nightlife sources
-    )[:night_cap]
-
-    # Merge and sort chronologically
-    selected = sorted(inst_selected + night_selected, key=lambda e: e["start_at"])
+    selected = sorted(
+        core_picks + stretch_picks,
+        key=lambda item: item[0]["start_at"],
+    )
 
     lines = []
-    for ev in selected:
+    for ev, ts in selected:
         start = ev["start_at"]
         if hasattr(start, "astimezone"):
             start = start.astimezone(LA_TZ)
@@ -188,9 +183,15 @@ def _format_events_summary(events: list[asyncpg.Record], max_lines: int = 25) ->
         time_str = start.strftime("%I:%M %p").lstrip("0")
         venue = ev.get("venue_name") or "TBD"
         category = ev.get("category") or "other"
-        star = "[★] " if ev.get("auto_priority", 1) >= 3 else ""
+        if ts.is_stretch:
+            prefix = "[STRETCH] "
+        elif ts.tier == "core_hit" or ev.get("auto_priority", 1) >= 3:
+            prefix = "[★] "
+        else:
+            prefix = ""
+        why = f" | {', '.join(ts.reasons)}" if ts.reasons else ""
 
-        lines.append(f"{star}{ev['title']} | {venue} | {date_str}, {time_str} | {category}")
+        lines.append(f"{prefix}{ev['title']} | {venue} | {date_str}, {time_str} | {category}{why}")
 
     return "\n".join(lines)
 
@@ -309,7 +310,7 @@ async def _write_report(
 
 async def generate_surf_report(pool: asyncpg.Pool) -> str | None:
     """Generate the surf forecast report."""
-    today = date.today()
+    today = datetime.now(LA_TZ).date()
 
     try:
         tide_rows = await _fetch_todays_tides(pool, today)
@@ -335,7 +336,7 @@ WAVECAST FORECAST (fetched {fc_date_label}):
 Write the surf forecast summary."""
 
     try:
-        client = AsyncAnthropic()
+        client = _require_anthropic_client()
         response = await client.messages.create(
             model=MODEL,
             max_tokens=600,
@@ -366,7 +367,7 @@ Write the surf forecast summary."""
 
 async def generate_events_report(pool: asyncpg.Pool) -> str | None:
     """Generate the events outlook report."""
-    today = date.today()
+    today = datetime.now(LA_TZ).date()
 
     try:
         events = await _fetch_events_next_14_days(pool, today)
@@ -374,17 +375,22 @@ async def generate_events_report(pool: asyncpg.Pool) -> str | None:
         logger.error(f"Failed to query data for events report: {e}", exc_info=True)
         return None
 
+    from taste_profile import format_taste_context_for_prompt
+
     events_summary = _format_events_summary(events, max_lines=25)
+    taste_context = format_taste_context_for_prompt()
 
-    user_prompt = f"""Today is {today.strftime('%A, %B %-d, %Y')}. Here are the upcoming events:
+    user_prompt = f"""Today is {today.strftime('%A, %B %-d, %Y')}.
 
-UPCOMING EVENTS (next 14 days, priority events first):
+{taste_context}
+
+UPCOMING EVENTS (next 14 days, core hits + stretch picks):
 {events_summary}
 
 Write the events outlook."""
 
     try:
-        client = AsyncAnthropic()
+        client = _require_anthropic_client()
         response = await client.messages.create(
             model=MODEL,
             max_tokens=600,

@@ -16,16 +16,19 @@ import os
 import secrets
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Annotated
+from typing import Annotated, Any
+from zoneinfo import ZoneInfo
 
 import asyncpg
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+LA_TZ = ZoneInfo("America/Los_Angeles")
 
 # ============================================================
 # Config
@@ -128,6 +131,12 @@ class EventResponse(BaseModel):
     # source
     source_name: str
     source_display_name: str
+
+    # taste calibration
+    taste_score: float = 0.0
+    taste_tier: str = "solid"
+    taste_reasons: list[str] = []
+    is_stretch: bool = False
 
 
 class SourceHealthResponse(BaseModel):
@@ -252,35 +261,45 @@ async def get_events(
 
     rows = await pool.fetch(query, *params)
 
-    return [
-        EventResponse(
-            id=r["id"],
-            title=r["title"],
-            description=r["description"],
-            source_url=r["source_url"],
-            series_id=r["series_id"],
-            start_at=r["start_at"],
-            end_at=r["end_at"],
-            time_of_day=r["time_of_day"],
-            venue_name=r["venue_name"],
-            venue_address=r["venue_address"],
-            venue_lat=r["venue_lat"],
-            venue_lng=r["venue_lng"],
-            zone=r["zone"],
-            category=r["category"],
-            tags=r["tags"] or [],
-            is_free=r["is_free"],
-            ticket_url=r["ticket_url"],
-            price_range=r["price_range"],
-            auto_priority=r["auto_priority"],
-            is_pinned=r["is_pinned"],
-            confidence_flag=r["confidence_flag"],
-            is_new_source=r["is_new_source"],
-            source_name=r["source_name"],
-            source_display_name=r["source_display_name"],
+    from taste_profile import load_taste_profile, score_event_taste
+
+    profile = load_taste_profile()
+    enriched = []
+    for r in rows:
+        ts = score_event_taste(r, profile)
+        enriched.append(
+            EventResponse(
+                id=r["id"],
+                title=r["title"],
+                description=r["description"],
+                source_url=r["source_url"],
+                series_id=r["series_id"],
+                start_at=r["start_at"],
+                end_at=r["end_at"],
+                time_of_day=r["time_of_day"],
+                venue_name=r["venue_name"],
+                venue_address=r["venue_address"],
+                venue_lat=r["venue_lat"],
+                venue_lng=r["venue_lng"],
+                zone=r["zone"],
+                category=r["category"],
+                tags=r["tags"] or [],
+                is_free=r["is_free"],
+                ticket_url=r["ticket_url"],
+                price_range=r["price_range"],
+                auto_priority=r["auto_priority"],
+                is_pinned=r["is_pinned"],
+                confidence_flag=r["confidence_flag"],
+                is_new_source=r["is_new_source"],
+                source_name=r["source_name"],
+                source_display_name=r["source_display_name"],
+                taste_score=ts.score,
+                taste_tier=ts.tier,
+                taste_reasons=ts.reasons,
+                is_stretch=ts.is_stretch,
+            )
         )
-        for r in rows
-    ]
+    return enriched
 
 
 # ============================================================
@@ -543,9 +562,9 @@ class CombinedReportResponse(BaseModel):
 
 @app.get("/report/today", response_model=CombinedReportResponse)
 async def get_report_today(pool: asyncpg.Pool = Depends(get_pool)):
-    """Both reports for today."""
+    """Both reports for today (America/Los_Angeles)."""
     from report_generator import _get_report_by_type
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(LA_TZ).date()
     surf = await _get_report_by_type(pool, today, "surf")
     events = await _get_report_by_type(pool, today, "events")
     return CombinedReportResponse(
@@ -557,7 +576,7 @@ async def get_report_today(pool: asyncpg.Pool = Depends(get_pool)):
 @app.get("/report/surf/today", response_model=ReportResponse)
 async def get_surf_report_today(pool: asyncpg.Pool = Depends(get_pool)):
     """Today's surf report."""
-    return await _get_typed_report(pool, datetime.now(timezone.utc).date(), "surf")
+    return await _get_typed_report(pool, datetime.now(LA_TZ).date(), "surf")
 
 
 @app.get("/report/surf/{date}", response_model=ReportResponse)
@@ -569,7 +588,7 @@ async def get_surf_report_by_date(date: str, pool: asyncpg.Pool = Depends(get_po
 @app.get("/report/events/today", response_model=ReportResponse)
 async def get_events_report_today(pool: asyncpg.Pool = Depends(get_pool)):
     """Today's events report."""
-    return await _get_typed_report(pool, datetime.now(timezone.utc).date(), "events")
+    return await _get_typed_report(pool, datetime.now(LA_TZ).date(), "events")
 
 
 @app.get("/report/events/{date}", response_model=ReportResponse)
@@ -722,7 +741,8 @@ async def get_outlook(pool: asyncpg.Pool = Depends(get_pool)):
     end_date = start_date + timedelta(days=14)
     event_rows = await pool.fetch(
         """
-        SELECT id, title, start_at, category::text, auto_priority, venue_name, is_free, source_url
+        SELECT id, title, description, start_at, category::text, auto_priority,
+               venue_name, zone::text, tags, is_free, is_pinned, source_url, source_name
         FROM events_view
         WHERE start_at >= $1 AND start_at < $2
         ORDER BY start_at
@@ -747,7 +767,10 @@ async def get_outlook(pool: asyncpg.Pool = Depends(get_pool)):
         for r in tide_rows
     ]
 
+    from taste_profile import load_taste_profile, score_event_taste
     from tide_utils import generate_tide_curve_points
+
+    taste_profile = load_taste_profile()
 
     days = []
     for offset in range(14):
@@ -764,15 +787,30 @@ async def get_outlook(pool: asyncpg.Pool = Depends(get_pool)):
             c = e["category"]
             cats[c] = cats.get(c, 0) + 1
 
-        priority_events = [
-            {"id": e["id"], "title": e["title"],
-             "start_at": e["start_at"].isoformat(),
-             "time": e["start_at"].astimezone(la_tz).strftime("%I:%M %p").lstrip("0"),
-             "venue": e["venue_name"], "category": e["category"], "priority": e["auto_priority"],
-             "source_url": e["source_url"], "description": e.get("description"),
-             "venue_name": e["venue_name"]}
-            for e in day_events if e["auto_priority"] >= 2
-        ]
+        priority_events = []
+        for e in day_events:
+            ts = score_event_taste(e, taste_profile)
+            if e["auto_priority"] >= 2 or ts.tier in ("core_hit", "stretch_pick"):
+                priority_events.append(
+                    {
+                        "id": e["id"],
+                        "title": e["title"],
+                        "start_at": e["start_at"].isoformat(),
+                        "time": e["start_at"].astimezone(la_tz).strftime("%I:%M %p").lstrip("0"),
+                        "venue": e["venue_name"],
+                        "category": e["category"],
+                        "priority": e["auto_priority"],
+                        "is_free": e["is_free"],
+                        "source_url": e["source_url"],
+                        "description": e["description"],
+                        "venue_name": e["venue_name"],
+                        "taste_score": ts.score,
+                        "taste_tier": ts.tier,
+                        "taste_reasons": ts.reasons,
+                        "is_stretch": ts.is_stretch,
+                    }
+                )
+        priority_events.sort(key=lambda item: (-item["taste_score"], item["start_at"]))
 
         # Tides for this day
         day_tides = [
@@ -798,3 +836,60 @@ async def get_outlook(pool: asyncpg.Pool = Depends(get_pool)):
         ))
 
     return OutlookResponse(surf_report=surf_report, events_report=events_report, forecast_text=forecast_text, days=days)
+
+
+# ============================================================
+# Taste profile & Monday morning digest endpoints
+# ============================================================
+
+class TasteImportRequest(BaseModel):
+    emails: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+    source_label: str = "api_email_import"
+
+
+@app.get("/api/taste")
+async def get_taste_summary():
+    """Inspect active taste profile calibration and unexplored LA stretch venues."""
+    from taste_profile import summarize_taste_profile
+    return summarize_taste_profile()
+
+
+@app.post("/api/taste/import")
+async def import_taste_history(
+    payload: TasteImportRequest,
+    _user: str = Depends(verify_health_auth),
+):
+    """Ingest attended event emails or structured attendance records to calibrate taste."""
+    from email_taste_importer import parse_email_dict
+    from taste_profile import ingest_attended_events
+
+    parsed: list[dict[str, Any]] = []
+    for item in payload.emails:
+        rec = parse_email_dict(item)
+        if rec:
+            parsed.append(rec)
+    parsed.extend(payload.events)
+
+    summary = ingest_attended_events(parsed, source_label=payload.source_label, save=True)
+    return {"parsed_count": len(parsed), "profile": summary}
+
+
+@app.get("/api/digest/preview", response_class=HTMLResponse)
+async def preview_weekly_digest(pool: asyncpg.Pool = Depends(get_pool)):
+    """Render this week's Monday morning email digest as live HTML."""
+    from weekly_digest import render_weekly_digest_from_db
+    digest = await render_weekly_digest_from_db(pool)
+    return HTMLResponse(content=digest.html_body)
+
+
+@app.post("/api/digest/send")
+async def trigger_weekly_digest(
+    dry_run: bool = Query(False),
+    to: str | None = Query(None),
+    pool: asyncpg.Pool = Depends(get_pool),
+    _user: str = Depends(verify_health_auth),
+):
+    """Manually trigger or dry-run the Monday morning weekly email digest."""
+    from weekly_digest import generate_and_send_weekly_digest
+    return await generate_and_send_weekly_digest(pool, dry_run=dry_run, to_email=to)

@@ -81,6 +81,14 @@ class Scheduler:
             max_instances=1,
         )
 
+        # Weekly Monday morning email digest at 7:00am LA time
+        self.scheduler.add_job(
+            self._send_weekly_digest,
+            trigger=CronTrigger(day_of_week="mon", hour=7, minute=0, timezone="America/Los_Angeles"),
+            id="weekly_digest_email",
+            max_instances=1,
+        )
+
         # Tide data refresh quarterly (1st of Jan/Apr/Jul/Oct at midnight)
         self.scheduler.add_job(
             self._refresh_tides,
@@ -325,6 +333,12 @@ class Scheduler:
             if "events" not in existing_reports:
                 logger.info(f"Catch-up: Events report missing for {today_la}, generating now.")
                 await self._generate_events_report()
+
+            # Monday morning digest catch-up if restarted after 7:00 AM LA time
+            now_la = datetime.now(ZoneInfo("America/Los_Angeles"))
+            if now_la.weekday() == 0 and now_la.hour >= 7 and "weekly_digest" not in existing_reports:
+                logger.info(f"Catch-up: Monday weekly digest missing for {today_la}, running now.")
+                await self._send_weekly_digest()
         except Exception as e:
             logger.error(f"Daily report catch-up failed: {e}", exc_info=True)
 
@@ -355,6 +369,15 @@ class Scheduler:
                 logger.warning("Events report generation returned None")
         except Exception as e:
             logger.error(f"Events report generation failed: {e}", exc_info=True)
+
+    async def _send_weekly_digest(self) -> None:
+        """Build and send the Monday morning weekly email digest."""
+        try:
+            from weekly_digest import generate_and_send_weekly_digest
+            result = await generate_and_send_weekly_digest(self.pool, dry_run=False)
+            logger.info(f"Weekly digest finished: {result}")
+        except Exception as e:
+            logger.error(f"Weekly digest failed: {e}", exc_info=True)
 
     async def _fetch_wavecast(self) -> None:
         """Fetch and store the Wavecast surf forecast."""
