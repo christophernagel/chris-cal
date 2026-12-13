@@ -172,6 +172,73 @@ a:hover { text-decoration: underline; }
 }
 
 /* ============================================================
+   Outlook Quick Filter Bar & Picks
+   ============================================================ */
+.outlook-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 10px 0 12px;
+}
+.outlook-filter-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.filter-chip {
+  background: var(--bg);
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  font-family: inherit;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+.filter-chip:hover { border-color: #999; color: var(--text); }
+.filter-chip.active { background: #111; color: #fff; border-color: #111; }
+.filter-divider { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
+.ics-subscribe-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  padding: 5px 10px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ics-subscribe-link:hover { border-color: #111; color: #111; text-decoration: none; }
+.quick-picks-panel {
+  border: 1px solid var(--border);
+  padding: 14px 16px;
+  margin-bottom: 14px;
+  background: #fcfcfc;
+}
+.quick-picks-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+.quick-picks-header h3 {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  margin: 0;
+}
+.quick-picks-count { font-size: 12px; color: var(--text-muted); }
+.outlook-day.is-dimmed { opacity: 0.36; }
+
+/* ============================================================
    Outlook Grid
    ============================================================ */
 .outlook-section-label {
@@ -716,6 +783,22 @@ a:hover { text-decoration: underline; }
   <div id="outlook-content" style="display:none">
     <div id="surf-report-block" class="report-block" style="display:none"></div>
     <div id="events-report-block" class="report-block" style="display:none"></div>
+    <div id="outlook-toolbar" class="outlook-toolbar" aria-label="Quick outlook filters">
+      <div class="outlook-filter-group">
+        <button class="filter-chip active" data-window="all">All 14 Days</button>
+        <button class="filter-chip" data-window="tonight">Tonight</button>
+        <button class="filter-chip" data-window="weekend">This Weekend</button>
+        <span class="filter-divider" aria-hidden="true"></span>
+        <button class="filter-chip" data-cat="music_performance">Music</button>
+        <button class="filter-chip" data-cat="film_screening">Film</button>
+        <button class="filter-chip" data-cat="visual_art">Art</button>
+        <button class="filter-chip" data-cat="talks_lectures">Talks</button>
+        <button class="filter-chip" data-cat="festival_outdoor">Outdoor</button>
+        <button class="filter-chip" id="filter-free-btn">Free only</button>
+      </div>
+      <a id="ics-subscribe-link" class="ics-subscribe-link" href="/feed.ics" title="Subscribe in Apple Calendar or Google Calendar">Subscribe (.ics)</a>
+    </div>
+    <div id="quick-picks-panel" class="quick-picks-panel" style="display:none"></div>
     <div id="outlook-grid-section"></div>
     <div id="day-detail-panel"></div>
   </div>
@@ -795,6 +878,7 @@ const CAT_LABELS = {
 
 let outlookData = null;
 let outlookEvents = {}; // date -> event array, loaded on demand
+let outlookFilter = { window: 'all', category: '', freeOnly: false };
 let calendarInitialized = false;
 let calendarMonth = null; // Date object for current displayed month
 let selectedDayIdx = null;
@@ -1123,7 +1207,133 @@ function renderOutlook() {
   if (todayIdx >= 0) selectDay(todayIdx);
 
   // Prefetch events for each day (background)
+  setupOutlookFilters();
+  applyOutlookFilters();
   prefetchDayEvents(days);
+}
+
+let outlookFiltersBound = false;
+function setupOutlookFilters() {
+  if (outlookFiltersBound) return;
+  outlookFiltersBound = true;
+
+  document.querySelectorAll('#outlook-toolbar .filter-chip[data-window]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      outlookFilter.window = btn.dataset.window;
+      document.querySelectorAll('#outlook-toolbar .filter-chip[data-window]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      applyOutlookFilters();
+    });
+  });
+
+  document.querySelectorAll('#outlook-toolbar .filter-chip[data-cat]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const cat = btn.dataset.cat;
+      outlookFilter.category = outlookFilter.category === cat ? '' : cat;
+      document.querySelectorAll('#outlook-toolbar .filter-chip[data-cat]').forEach(b => {
+        b.classList.toggle('active', b.dataset.cat === outlookFilter.category);
+      });
+      const icsLink = document.getElementById('ics-subscribe-link');
+      if (icsLink) {
+        icsLink.href = outlookFilter.category ? `/feed.ics?category=${encodeURIComponent(outlookFilter.category)}` : '/feed.ics';
+      }
+      applyOutlookFilters();
+    });
+  });
+
+  const freeBtn = document.getElementById('filter-free-btn');
+  if (freeBtn) {
+    freeBtn.addEventListener('click', () => {
+      outlookFilter.freeOnly = !outlookFilter.freeOnly;
+      freeBtn.classList.toggle('active', outlookFilter.freeOnly);
+      applyOutlookFilters();
+    });
+  }
+}
+
+function dayMatchesWindow(day, todayStr) {
+  if (outlookFilter.window === 'all') return true;
+  if (outlookFilter.window === 'tonight') return day.date === todayStr;
+  if (outlookFilter.window === 'weekend') {
+    const dow = new Date(day.date + 'T12:00:00').getDay();
+    const diffDays = (new Date(day.date + 'T12:00:00') - new Date(todayStr + 'T12:00:00')) / 86400000;
+    return diffDays >= 0 && diffDays <= 7 && (dow === 5 || dow === 6 || dow === 0);
+  }
+  return true;
+}
+
+function applyOutlookFilters() {
+  if (!outlookData || !outlookData.days) return;
+  const todayStr = new Date().toLocaleDateString('en-CA');
+  const active = outlookFilter.window !== 'all' || Boolean(outlookFilter.category) || outlookFilter.freeOnly;
+
+  document.querySelectorAll('.outlook-day').forEach(cell => {
+    const idx = parseInt(cell.dataset.idx, 10);
+    const day = outlookData.days[idx];
+    if (!day) return;
+    cell.classList.toggle('is-dimmed', !dayMatchesWindow(day, todayStr));
+  });
+
+  const panel = document.getElementById('quick-picks-panel');
+  if (!panel) return;
+  if (!active) {
+    panel.style.display = 'none';
+    panel.innerHTML = '';
+    return;
+  }
+
+  const matched = [];
+  outlookData.days.forEach(day => {
+    if (!dayMatchesWindow(day, todayStr)) return;
+    const pool = (day._events && day._events.length) ? day._events : (day.priority_events || []);
+    pool.forEach(ev => {
+      if (outlookFilter.category && ev.category !== outlookFilter.category) return;
+      if (outlookFilter.freeOnly && !ev.is_free) return;
+      if (outlookFilter.window === 'tonight' && ev.start_at) {
+        const hr = new Date(ev.start_at).getHours();
+        if (hr < 16) return;
+      }
+      matched.push({ ev, date: day.date });
+    });
+  });
+
+  const titleParts = [];
+  if (outlookFilter.window === 'tonight') titleParts.push('Tonight');
+  else if (outlookFilter.window === 'weekend') titleParts.push('This Weekend');
+  else titleParts.push('14-Day Filter');
+  if (outlookFilter.category) titleParts.push(CAT_LABELS[outlookFilter.category] || outlookFilter.category);
+  if (outlookFilter.freeOnly) titleParts.push('Free');
+
+  if (!matched.length) {
+    panel.innerHTML = `<div class="quick-picks-header"><h3>${escHtml(titleParts.join(' · '))}</h3><span class="quick-picks-count">0 matches</span></div><div style="font-size:13px;color:var(--text-muted)">No matching events loaded yet for this filter.</div>`;
+    panel.style.display = 'block';
+    return;
+  }
+
+  const shown = matched.slice(0, 16);
+  const rowsHtml = shown.map(({ ev, date }, idx) => {
+    const color = CAT_COLORS[ev.category] || '#e0e0e0';
+    const dt = ev.start_at ? new Date(ev.start_at) : null;
+    const when = dt
+      ? dt.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) + ' ' + dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit', hour12: true })
+      : date;
+    const freeTag = ev.is_free ? ' · Free' : '';
+    return `<div class="day-event-row quick-pick-row" data-pick-idx="${idx}">
+      <span class="ev-cat-strip" style="background:${color}"></span>
+      <span class="ev-time" style="min-width:132px">${escHtml(when)}</span>
+      <span class="ev-title">${escHtml(ev.title || '')}</span>
+      <span class="ev-venue">${escHtml((ev.venue_name || ev.venue || '') + freeTag)}</span>
+    </div>`;
+  }).join('');
+
+  panel.innerHTML = `<div class="quick-picks-header"><h3>${escHtml(titleParts.join(' · '))}</h3><span class="quick-picks-count">${matched.length} event${matched.length === 1 ? '' : 's'}${matched.length > shown.length ? ` (showing ${shown.length})` : ''}</span></div><div class="day-detail-events">${rowsHtml}</div>`;
+  panel.style.display = 'block';
+  panel.querySelectorAll('.quick-pick-row').forEach(row => {
+    row.addEventListener('click', () => {
+      const pick = shown[parseInt(row.dataset.pickIdx, 10)];
+      if (pick) openEventModal(pick.ev);
+    });
+  });
 }
 
 function renderDayCell(day, idx, todayStr) {
@@ -1180,6 +1390,9 @@ async function prefetchDayEvents(days) {
       const res = await fetch(`/api/events?start_after=${dayBounds(day.date).after}&start_before=${dayBounds(day.date).before}&limit=50`);
       if (res.ok) {
         day._events = await res.json();
+        if (outlookFilter.window !== 'all' || outlookFilter.category || outlookFilter.freeOnly) {
+          applyOutlookFilters();
+        }
       }
     } catch (e) { /* silent */ }
   }

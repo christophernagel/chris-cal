@@ -92,8 +92,9 @@ class Scheduler:
         self.scheduler.start()
         logger.info(f"Scheduler started with {len(sources)} source(s).")
 
-        # Catch-up: immediately run overdue sources
+        # Catch-up: immediately run overdue sources and missing daily reports
         await self._run_catchup(sources)
+        await self._catchup_daily_reports()
 
     def _register_source(self, source: asyncpg.Record) -> None:
         """Register a single source as a scheduled job."""
@@ -296,6 +297,36 @@ class Scheduler:
             WHERE enabled = TRUE
             """
         )
+
+    async def _catchup_daily_reports(self) -> None:
+        """Ensure today's Wavecast forecast and Surf/Events reports exist after restarts."""
+        try:
+            from zoneinfo import ZoneInfo
+            today_la = datetime.now(ZoneInfo("America/Los_Angeles")).date()
+
+            has_forecast = await self.pool.fetchval(
+                "SELECT 1 FROM forecasts WHERE forecast_date = $1 AND source = 'wavecast' LIMIT 1",
+                today_la,
+            )
+            if not has_forecast:
+                logger.info(f"Catch-up: Wavecast forecast missing for {today_la}, fetching now.")
+                await self._fetch_wavecast()
+
+            existing_reports = {
+                row["report_type"]
+                for row in await self.pool.fetch(
+                    "SELECT report_type FROM daily_reports WHERE report_date = $1",
+                    today_la,
+                )
+            }
+            if "surf" not in existing_reports:
+                logger.info(f"Catch-up: Surf report missing for {today_la}, generating now.")
+                await self._generate_surf_report()
+            if "events" not in existing_reports:
+                logger.info(f"Catch-up: Events report missing for {today_la}, generating now.")
+                await self._generate_events_report()
+        except Exception as e:
+            logger.error(f"Daily report catch-up failed: {e}", exc_info=True)
 
     # ================================================================
     # Daily report + forecast + tide jobs
