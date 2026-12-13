@@ -45,10 +45,23 @@ KEYWORD_CLUSTERS: dict[str, tuple[str, ...]] = {
         "experimental", "avant-garde", "drone", "krautrock", "disco", "italo",
         "balearic", "leftfield", "breaks", "jungle", "uk garage",
     ),
-    "jazz_acoustic_live": (
-        "jazz", "quartet", "quintet", "trio", "improvisation", "acoustic",
-        "chamber", "strings", "cello", "piano", "percussion", "ensemble",
-        "philharmonic", "orchestra", "folk", "psychedelic", "post-punk", "shoegaze",
+    "melodic_house_underground": (
+        "framework", "sound nightclub", "gin ling way", "reframe studios",
+        "east end studios", "innervisions", "keinemusik", "dixon", "maceo plex",
+        "mano le tough", "jimi jules", "solomun", "whomadewho", "bedouin",
+        "hot since 82", "daphni", "carl craig", "octave one", "royksopp",
+        "röyksopp", "catz 'n dogz", "monkey safari", "warner case", "xinobi",
+        "tripolism", "butch", "melodic house", "afro house", "deep house",
+        "detroit techno", "open to close", "all night", "hybrid dj",
+        "warehouse", "afterhours", "dj harvey", "into the woods",
+        "midnight lovers", "wellness check",
+    ),
+    "chamber_classical_acoustic": (
+        "quartet", "quintet", "beethoven", "chamber", "ehnes", "recital",
+        "sonata", "philharmonic", "orchestra", "symphony", "cello", "violin",
+        "strings", "piano", "ensemble", "schoenberg hall", "royce hall",
+        "walt disney concert hall", "herb alpert", "jazz", "improvisation",
+        "acoustic", "percussion", "folk", "post-punk", "shoegaze",
     ),
     "contemporary_art_photo": (
         "photography", "photobook", "sculpture", "installation", "painting",
@@ -102,6 +115,14 @@ DISCOVERY_VENUE_CANON: set[str] = {
     "topanga community center",
     "schoenberg hall",
     "nimoy theater",
+    "in sheep's clothing",
+    "sam first",
+    "gold-diggers",
+    "spotlight",
+    "sound nightclub",
+    "gin ling way",
+    "reframe studios",
+    "east end studios",
 }
 
 
@@ -121,11 +142,12 @@ def default_taste_profile() -> dict[str, Any]:
             "other": 0.75,
         },
         "cluster_weights": {
-            "repertory_cinema": 1.20,
+            "melodic_house_underground": 1.30,
+            "repertory_cinema": 1.22,
             "architecture_design": 1.25,
             "electronic_experimental": 1.25,
-            "jazz_acoustic_live": 1.10,
-            "contemporary_art_photo": 1.15,
+            "chamber_classical_acoustic": 1.18,
+            "contemporary_art_photo": 1.18,
             "surf_coast_outdoors": 1.20,
             "ideas_science_tech": 1.10,
         },

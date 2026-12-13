@@ -1,4 +1,5 @@
 .env
+taste_profile.json
 *.pyc
 __pycache__/
 venv/

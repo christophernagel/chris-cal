@@ -141,8 +141,15 @@ KNOWN_LA_VENUES: tuple[tuple[str, str, str], ...] = (
     (r"\binto the woods\b", "Into The Woods LA", "music_performance"),
     (r"\bmidnight lovers\b", "Midnight Lovers", "music_performance"),
     (r"\bsound nightclub\b", "Sound Nightclub", "music_performance"),
+    (r"\bgin ling way\b", "Gin Ling Way", "music_performance"),
+    (r"\breframe studios\b", "Reframe Studios", "music_performance"),
+    (r"\beast end studios\b", "East End Studios", "music_performance"),
+    (r"\bjungle hollywood\b", "Jungle Hollywood", "music_performance"),
+    (r"\bcabrillo beach\b", "Cabrillo Beach", "music_performance"),
     (r"\bspotlight\b", "Spotlight", "music_performance"),
     (r"\bin sheep's clothing\b", "In Sheep's Clothing", "music_performance"),
+    (r"\bsam first\b", "Sam First", "music_performance"),
+    (r"\bgold-?diggers\b", "Gold-Diggers", "music_performance"),
 )
 
 
