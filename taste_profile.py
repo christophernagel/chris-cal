@@ -222,6 +222,56 @@ def save_taste_profile(profile: dict[str, Any], path: str | Path | None = None) 
     return profile_path
 
 
+GENERIC_VENUE_STRINGS: set[str] = {
+    "la",
+    "los angeles",
+    "tba",
+    "location tba",
+    "tbd",
+    "la warehouse",
+    "dtla warehouse",
+    "la club",
+    "la live club",
+    "santa monica",
+    "hollywood",
+}
+
+# Events that rarely match Chris's discerning cultural & underground taste
+NEGATIVE_SIGNAL_TERMS: tuple[str, ...] = (
+    "little sparks",
+    "gingerbread",
+    "storytime",
+    "toddler",
+    "for kids",
+    "kids workshop",
+    "family day",
+    "family workshop",
+    "2010-2015",
+    "2000s throwback",
+    "party rocking",
+    "pop & edm",
+    "pop and edm",
+    "ugly sweater",
+    "bar crawl",
+    "pub crawl",
+    "trivia night",
+    "karaoke",
+    "society luncheon",
+    "donor luncheon",
+    "member luncheon",
+    "speed dating",
+    "singles mixer",
+)
+
+
+def normalize_title_key(title: str | None) -> str:
+    """Normalize event titles to collapse cross-source duplicates (e.g. RA + DICE, Hammer + Wilder)."""
+    if not title:
+        return ""
+    base = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", title.lower())
+    base = re.sub(r"[^a-z0-9\s]", " ", base)
+    tokens = [t for t in base.split() if t not in {"the", "a", "an", "in", "l", "la", "los", "angeles", "presents", "live"}]
+    return " ".join(tokens[:6])
 def normalize_venue(name: str | None) -> str:
     if not name:
         return ""
@@ -296,13 +346,19 @@ def score_event_taste(event: Any, profile: dict[str, Any] | None = None) -> Tast
     # 3. Attended venue familiarity vs. unexplored canon discovery
     venue_weights: dict[str, float] = profile.get("venue_weights", {})
     attended_venue_hit = 0.0
-    for known_v, w in venue_weights.items():
-        if known_v and (known_v == venue_norm or known_v in venue_norm or venue_norm in known_v):
-            attended_venue_hit = max(attended_venue_hit, float(w))
+    is_specific_venue = len(venue_norm) >= 5 and venue_norm not in GENERIC_VENUE_STRINGS
+    if is_specific_venue:
+        for known_v, w in venue_weights.items():
+            if not known_v or known_v in GENERIC_VENUE_STRINGS or len(known_v) < 5:
+                continue
+            if known_v == venue_norm or known_v in venue_norm or venue_norm in known_v:
+                attended_venue_hit = max(attended_venue_hit, float(w))
 
     if attended_venue_hit > 0:
         core += min(2.4, attended_venue_hit * 1.1)
         reasons.append("Proven Venue")
+
+    has_negative_signal = any(term in blob for term in NEGATIVE_SIGNAL_TERMS)
 
     # 4. Cluster & keyword affinity
     cluster_weights: dict[str, float] = profile.get("cluster_weights", {})
@@ -346,6 +402,10 @@ def score_event_taste(event: Any, profile: dict[str, Any] | None = None) -> Tast
     if is_free:
         core += 0.25
 
+    # Strongly suppress kids programming, pop throwbacks, and donor luncheons
+    if has_negative_signal:
+        core *= 0.12
+
     # 6. Stretch / Taste-Range Expansion score:
     # High when an event is high editorial quality (priority >= 2 or canon venue)
     # at a venue NOT yet in Chris's attended loop, OR bridging into an
@@ -367,9 +427,11 @@ def score_event_taste(event: Any, profile: dict[str, Any] | None = None) -> Tast
         if is_free:
             stretch += 0.35
 
-    # Penalize routine/low-priority noise for stretch
+    # Penalize routine/low-priority noise or off-taste programming for stretch
     if auto_priority <= 1 and not in_canon:
         stretch *= 0.4
+    if has_negative_signal:
+        stretch = 0.0
 
     # Decide tier
     is_stretch = False
@@ -428,6 +490,7 @@ def select_curated_slate(
     core_target = max(1, effective_limit - stretch_target)
 
     used_ids: set[Any] = set()
+    used_title_dates: set[tuple[str, str]] = set()
     venue_counts: dict[str, int] = {}
     category_counts: dict[str, int] = {}
     max_per_cat = max(2, int(math.ceil(core_target * 0.55)))
@@ -438,12 +501,23 @@ def select_curated_slate(
             str(_event_field(ev, "start_at")),
         )
 
+    def _ev_title_date(ev: Any) -> tuple[str, str]:
+        raw_start = _event_field(ev, "start_at")
+        if isinstance(raw_start, datetime):
+            d = raw_start.astimezone(LA_TZ).date().isoformat()
+        else:
+            d = str(raw_start or "")[:10]
+        return (normalize_title_key(_event_field(ev, "title")), d)
+
     def _can_take(ev: Any, enforce_cat_cap: bool = True) -> bool:
         key = _ev_key(ev)
         if key in used_ids:
             return False
+        td = _ev_title_date(ev)
+        if td[0] and td in used_title_dates:
+            return False
         v = normalize_venue(_event_field(ev, "venue_name") or _event_field(ev, "venue") or "unknown")
-        if venue_counts.get(v, 0) >= max_per_venue:
+        if v not in GENERIC_VENUE_STRINGS and venue_counts.get(v, 0) >= max_per_venue:
             return False
         cat = str(_event_field(ev, "category", "other") or "other")
         if enforce_cat_cap and category_counts.get(cat, 0) >= max_per_cat:
@@ -452,6 +526,9 @@ def select_curated_slate(
 
     def _mark_taken(ev: Any) -> None:
         used_ids.add(_ev_key(ev))
+        td = _ev_title_date(ev)
+        if td[0]:
+            used_title_dates.add(td)
         v = normalize_venue(_event_field(ev, "venue_name") or _event_field(ev, "venue") or "unknown")
         venue_counts[v] = venue_counts.get(v, 0) + 1
         cat = str(_event_field(ev, "category", "other") or "other")
@@ -466,6 +543,8 @@ def select_curated_slate(
     for ev, ts in core_candidates:
         if len(core_picks) >= core_target:
             break
+        if ts.core_score < 1.5:
+            continue
         if _can_take(ev, enforce_cat_cap=True):
             core_picks.append((ev, ts))
             _mark_taken(ev)
@@ -475,6 +554,8 @@ def select_curated_slate(
         for ev, ts in core_candidates:
             if len(core_picks) >= core_target:
                 break
+            if ts.core_score < 1.5:
+                continue
             if _can_take(ev, enforce_cat_cap=False):
                 core_picks.append((ev, ts))
                 _mark_taken(ev)
